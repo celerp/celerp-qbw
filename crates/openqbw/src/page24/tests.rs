@@ -5,17 +5,21 @@ use super::*;
 
 const PAGE_NO: u32 = 0x0000_0BAD;
 
-/// A logical page: header (page number, marker, kind 1, owner 7), a slot directory and rows of
-/// invented text, each row starting with its length.
 fn logical_page() -> [u8; ROWS_END] {
+    numbered_page(PAGE_NO, 12)
+}
+
+/// A logical page: header (page number, marker, kind 1, owner 7), a slot directory and `rows`
+/// rows of invented text 320 bytes apart, each row starting with its length.
+pub(super) fn numbered_page(page_no: u32, rows: usize) -> [u8; ROWS_END] {
     let mut l = [0u8; ROWS_END];
-    l[..4].copy_from_slice(&PAGE_NO.to_le_bytes());
+    l[..4].copy_from_slice(&page_no.to_le_bytes());
     l[6..16].copy_from_slice(b"page-tail!");
     l[16] = 4;
     l[17] = 1;
     l[18..20].copy_from_slice(&[0x12, 0x34]);
     l[24..28].copy_from_slice(&7u32.to_le_bytes());
-    let starts: Vec<usize> = (0..12).map(|k| 200 + k * 320).collect();
+    let starts: Vec<usize> = (0..rows).map(|k| 200 + k * 320).collect();
     l[22..24].copy_from_slice(&(starts.len() as u16).to_le_bytes());
     for (i, &s) in starts.iter().enumerate() {
         l[SLOTS + 2 * i..SLOTS + 2 * i + 2].copy_from_slice(&((s - SLOTS) as u16).to_le_bytes());
@@ -39,16 +43,16 @@ fn encode_sector(logical: &[u8], key: SectorKey) -> Vec<u8> {
         .collect()
 }
 
-fn correction() -> [u8; S7] {
+pub(super) fn correction() -> [u8; S7] {
     std::array::from_fn(|i| ((i * 7 + 3) % 17) as u8)
 }
 
-struct Keys {
-    base: u8,
-    steps: [u8; 8],
-    r0: u16,
-    q: u8,
-    d: u8,
+pub(super) struct Keys {
+    pub(super) base: u8,
+    pub(super) steps: [u8; 8],
+    pub(super) r0: u16,
+    pub(super) q: u8,
+    pub(super) d: u8,
 }
 
 const KEYS: Keys = Keys { base: 0x5C, steps: [11, 11, 37, 37, 90, 90, 141, 141], r0: 301, q: 0, d: 73 };
@@ -66,7 +70,8 @@ fn r7(k: &Keys) -> u16 {
     if k.q == 0 { r6 } else { (r6 + SECTOR as u16 - 2) % SECTOR as u16 }
 }
 
-fn encode_page(l: &[u8; ROWS_END], k: &Keys) -> Vec<u8> {
+/// The stored page for logical page `l` under `k`, marked as a row page in its trailer.
+pub(super) fn encode_page(l: &[u8; ROWS_END], k: &Keys) -> Vec<u8> {
     let mut page = Vec::with_capacity(PAGE);
     for (s, key) in low_keys(k).iter().enumerate() {
         page.extend(encode_sector(&l[s * SECTOR..(s + 1) * SECTOR], *key));
@@ -82,6 +87,7 @@ fn encode_page(l: &[u8; ROWS_END], k: &Keys) -> Vec<u8> {
         dec[i].wrapping_add(base7).wrapping_add((i as u8).wrapping_mul(k.steps[7])).wrapping_add(k.d.wrapping_mul(c[i]))
     }));
     page.extend(std::iter::repeat_n(0xA5, PAGE - S7_END));
+    page[0xFF2] = b'E';
     page
 }
 

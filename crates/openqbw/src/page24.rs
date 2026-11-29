@@ -277,5 +277,7 @@ pub fn plausibility(b: &[u8]) -> i64 {
         .sum()
 }
 
+pub mod store;
+
 #[cfg(test)]
 mod tests;
