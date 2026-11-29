@@ -191,6 +191,16 @@ fn correction_table(learned: Vec<(u16, [u8; S7])>) -> HashMap<u16, Vec<[u8; S7]>
             table.entry(r).or_default().push(*c);
         }
     }
+    // Rotation 512 - r carries 16 minus the row of rotation r (byte 0 stays 0). An all-zero row
+    // fits every `d`, so a rotation whose row is (nearly) zero is never learned from its pages.
+    let direct: Vec<u16> = table.keys().copied().collect();
+    for r in direct {
+        let m = (SECTOR as u16 - r) % SECTOR as u16;
+        if !table.contains_key(&m) {
+            let rows = table[&r].iter().map(|c| std::array::from_fn(|i| if i == 0 { c[0] } else { 16 - c[i] })).collect();
+            table.insert(m, rows);
+        }
+    }
     let learned: Vec<u16> = table.keys().copied().collect();
     for r in learned {
         let flip = (r + 256) % SECTOR as u16;

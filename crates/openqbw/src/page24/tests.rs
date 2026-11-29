@@ -72,6 +72,11 @@ fn r7(k: &Keys) -> u16 {
 
 /// The stored page for logical page `l` under `k`, marked as a row page in its trailer.
 pub(super) fn encode_page(l: &[u8; ROWS_END], k: &Keys) -> Vec<u8> {
+    encode_page_with(l, k, &correction())
+}
+
+/// As [`encode_page`], with sector 7 under correction row `c`.
+pub(super) fn encode_page_with(l: &[u8; ROWS_END], k: &Keys, c: &[u8; S7]) -> Vec<u8> {
     let mut page = Vec::with_capacity(PAGE);
     for (s, key) in low_keys(k).iter().enumerate() {
         page.extend(encode_sector(&l[s * SECTOR..(s + 1) * SECTOR], *key));
@@ -81,7 +86,6 @@ pub(super) fn encode_page(l: &[u8; ROWS_END], k: &Keys) -> Vec<u8> {
     for (x, &i) in map.iter().enumerate() {
         dec[usize::from(i)] = l[LOW_END + x];
     }
-    let c = correction();
     let base7 = k.base.wrapping_add(7);
     page.extend((0..S7).map(|i| {
         dec[i].wrapping_add(base7).wrapping_add((i as u8).wrapping_mul(k.steps[7])).wrapping_add(k.d.wrapping_mul(c[i]))

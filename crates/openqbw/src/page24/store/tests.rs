@@ -1,7 +1,7 @@
 //! A synthetic company file: invented pages encoded under per-page keys the decoder is never
 //! given. It must find every key from the file alone and read back exactly what was written.
 
-use super::super::tests::{encode_page, numbered_page, Keys};
+use super::super::tests::{correction, encode_page, encode_page_with, numbered_page, Keys};
 use super::*;
 
 const Q0: [u8; 8] = [11, 11, 37, 37, 91, 91, 141, 141];
@@ -88,6 +88,16 @@ fn unlearned_rotation_borrows_the_row_256_away() {
     let page = encode_page(&l, &keys(0x66, Q0, 45, 0));
     let store = decode_file(&file_with(|f| f.extend(page))).unwrap();
     assert_eq!(**store.pages.get(&7).expect("page 7 decoded with the row learned at rotation 295"), l);
+}
+
+#[test]
+fn unlearned_rotation_takes_the_mirror_of_its_complement() {
+    let c = correction();
+    let mirror: [u8; S7] = std::array::from_fn(|i| if i == 0 { c[0] } else { 16 - c[i] });
+    let l = numbered_page(7, 12);
+    let page = encode_page_with(&l, &keys(0x66, Q0, 223, 0), &mirror);
+    let store = decode_file(&file_with(|f| f.extend(page))).unwrap();
+    assert_eq!(**store.pages.get(&7).expect("page 7 decoded at rotation 217 with 16 minus the row learned at 295"), l);
 }
 
 /// An empty page as files hold them: its number and nothing else, so neither a row-page header
