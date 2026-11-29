@@ -102,3 +102,13 @@ class Reader:
     def transactions(self) -> ScanReport[Transaction]: ...
 
 def open(path: Union[str, PathLike[str]], *, lenient: bool = False) -> Reader: ...
+
+class Book:
+    """A decoded Enterprise 23/24 company file, read by its own column catalog."""
+
+    path: str
+    tables: list[str]
+    unresolved_pages: list[int]
+    def rows(self, table: str) -> ScanReport[dict[str, Any]]: ...
+
+def open_book(path: Union[str, PathLike[str]], *, lenient: bool = False) -> Book: ...

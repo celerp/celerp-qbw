@@ -12,6 +12,7 @@ use openqbw_rs::{
     ErrorKind, LineItem as RsLineItem, ReadOptions, Scan, SysIndexEntry, SysTableEntry,
     TransactionHeader,
 };
+use openqbw_rs::page24::table::{Book as RsBook, Value as RsValue};
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict, PyList, PyString};
 
@@ -32,8 +33,10 @@ fn to_py_err(py: Python<'_>, e: &openqbw_rs::Error, path: Option<&PathBuf>) -> P
 fn build_py_err(py: Python<'_>, e: &openqbw_rs::Error, path: Option<&PathBuf>) -> PyResult<PyErr> {
     let class = match e.kind() {
         ErrorKind::Io => "OpenQBWIOError",
-        ErrorKind::InvalidValueLength | ErrorKind::TruncatedValue => "RecordError",
-        ErrorKind::ContentOpaque => "ContentError",
+        ErrorKind::InvalidValueLength | ErrorKind::TruncatedValue | ErrorKind::UndecodableRow => {
+            "RecordError"
+        }
+        ErrorKind::ContentOpaque | ErrorKind::UnknownTable => "ContentError",
         ErrorKind::BadMagic
         | ErrorKind::UnsupportedVersion
         | ErrorKind::UnsupportedFlags
@@ -53,7 +56,9 @@ fn build_py_err(py: Python<'_>, e: &openqbw_rs::Error, path: Option<&PathBuf>) -
             // whose value field cannot be read; say so on those errors only.
             let lenient_helps = matches!(
                 e.kind(),
-                ErrorKind::InvalidValueLength | ErrorKind::TruncatedValue
+                ErrorKind::InvalidValueLength
+                    | ErrorKind::TruncatedValue
+                    | ErrorKind::UndecodableRow
             ) || (e.kind() == ErrorKind::Store && e.page_number().is_some());
             let msg = if lenient_helps {
                 format!(
@@ -196,9 +201,18 @@ fn report<T, P>(
 where
     P: pyo3::PyClass + Into<pyo3::PyClassInitializer<P>>,
 {
+    report_objects(py, scan, |t| Ok(Py::new(py, to_py(t)?)?.into_any()))
+}
+
+/// As [`report`], with each item built as any Python object.
+fn report_objects<T>(
+    py: Python<'_>,
+    scan: &Scan<T>,
+    to_py: impl Fn(&T) -> PyResult<Py<PyAny>>,
+) -> PyResult<ScanReport> {
     let items = PyList::empty(py);
     for t in &scan.items {
-        items.append(Py::new(py, to_py(t)?)?)?;
+        items.append(to_py(t)?)?;
     }
     let rejected: Vec<Rejected> = scan
         .rejected
@@ -597,11 +611,131 @@ fn open(py: Python<'_>, path: PathBuf, lenient: bool) -> PyResult<Reader> {
     Ok(Reader { path, inner })
 }
 
+/// One typed value of an Enterprise 23/24 row as a Python object: `int`, `float`,
+/// `decimal.Decimal`, `datetime.date`, `datetime.datetime` (naive) or `str`.
+fn value_to_py(py: Python<'_>, v: &RsValue) -> PyResult<Py<PyAny>> {
+    let dt = || py.import("datetime");
+    let epoch = || -> PyResult<Bound<'_, PyAny>> { dt()?.getattr("date")?.call1((1970, 1, 1)) };
+    let days = |n: i64| -> PyResult<Bound<'_, PyAny>> {
+        let kw = PyDict::new(py);
+        kw.set_item("days", n)?;
+        dt()?.getattr("timedelta")?.call((), Some(&kw))
+    };
+    Ok(match v {
+        RsValue::Int(x) => x.into_pyobject(py)?.into_any().unbind(),
+        RsValue::UInt(x) => x.into_pyobject(py)?.into_any().unbind(),
+        RsValue::Float(x) => x.into_pyobject(py)?.into_any().unbind(),
+        RsValue::Decimal(d) => py
+            .import("decimal")?
+            .getattr("Decimal")?
+            .call1((d.to_string(),))?
+            .unbind(),
+        RsValue::Date(n) => epoch()?.call_method1("__add__", (days(*n)?,))?.unbind(),
+        RsValue::Timestamp(m) => {
+            let kw = PyDict::new(py);
+            kw.set_item("minutes", *m)?;
+            let delta = dt()?.getattr("timedelta")?.call((), Some(&kw))?;
+            dt()?
+                .getattr("datetime")?
+                .call1((1970, 1, 1))?
+                .call_method1("__add__", (delta,))?
+                .unbind()
+        }
+        RsValue::Text(t) => PyString::new(py, t).into_any().unbind(),
+        _ => py.None(),
+    })
+}
+
+/// A decoded QuickBooks Enterprise 23/24 company file, read by its own column catalog.
+#[pyclass(module = "openqbw", frozen)]
+struct Book {
+    path: PathBuf,
+    options: ReadOptions,
+    inner: RsBook,
+}
+
+#[pymethods]
+impl Book {
+    /// The filesystem path the book was opened from.
+    #[getter]
+    fn path(&self) -> String {
+        self.path.display().to_string()
+    }
+
+    /// The table names the catalog lists, sorted.
+    #[getter]
+    fn tables(&self) -> Vec<String> {
+        self.inner.catalog().tables.keys().cloned().collect()
+    }
+
+    /// Page numbers of row pages that did not decode.
+    #[getter]
+    fn unresolved_pages(&self) -> Vec<u32> {
+        self.inner.store().unresolved.clone()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "<openqbw.Book path={:?} tables={}>",
+            self.path,
+            self.inner.catalog().tables.len()
+        )
+    }
+
+    /// Every row of `table`, as a `ScanReport` of dicts from column name to
+    /// value (`None` for a null; binary columns are left out).
+    ///
+    /// Raises `ContentError` when the catalog does not name the table. A row
+    /// that cannot be decoded raises `RecordError`, and a row page that did
+    /// not decode raises `FormatError`, unless the book was opened with
+    /// `lenient=True`: then the rows are listed in `rejected` and the pages
+    /// in a warning.
+    fn rows(&self, py: Python<'_>, table: &str) -> PyResult<ScanReport> {
+        let scan = self
+            .inner
+            .rows(table, &self.options)
+            .map_err(|e| to_py_err(py, &e, None))?;
+        report_objects(py, &scan, |row| {
+            let d = PyDict::new(py);
+            for (name, v) in row {
+                match v {
+                    Some(v) => d.set_item(&**name, value_to_py(py, v)?)?,
+                    None => d.set_item(&**name, py.None())?,
+                }
+            }
+            Ok(d.into_any().unbind())
+        })
+    }
+}
+
+/// Open a QuickBooks Enterprise 23/24 company file or its backup (.qbb).
+///
+/// Raises `OpenQBWIOError` (an `OSError`) when the file cannot be read and
+/// `FormatError` when it is not a page store or a backup cannot be
+/// unpacked. With `lenient=True`, rows and row pages that cannot be decoded
+/// are skipped and reported instead of raising.
+#[pyfunction]
+#[pyo3(signature = (path, *, lenient = false))]
+fn open_book(py: Python<'_>, path: PathBuf, lenient: bool) -> PyResult<Book> {
+    let options = if lenient {
+        ReadOptions::lenient()
+    } else {
+        ReadOptions::strict()
+    };
+    let inner = RsBook::open(&path, &options).map_err(|e| to_py_err(py, &e, Some(&path)))?;
+    Ok(Book {
+        path,
+        options,
+        inner,
+    })
+}
+
 /// The native part of the `openqbw` package.
 #[pymodule]
 fn _openqbw(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_class::<Reader>()?;
+    m.add_class::<Book>()?;
     m.add_class::<ScanReport>()?;
     m.add_class::<Rejected>()?;
     m.add_class::<ReadWarning>()?;
@@ -610,5 +744,6 @@ fn _openqbw(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Table>()?;
     m.add_class::<Index>()?;
     m.add_function(wrap_pyfunction!(open, m)?)?;
+    m.add_function(wrap_pyfunction!(open_book, m)?)?;
     Ok(())
 }

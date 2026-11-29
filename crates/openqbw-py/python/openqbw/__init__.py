@@ -15,9 +15,11 @@ from ._errors import (
     RecordError,
 )
 from ._openqbw import (
+    Book,
     Index,
     LineItem,
     open,
+    open_book,
     Reader,
     ReadWarning,
     Rejected,
@@ -28,6 +30,7 @@ from ._openqbw import (
 )
 
 __all__ = [
+    "Book",
     "ContentError",
     "FormatError",
     "Index",
@@ -44,4 +47,5 @@ __all__ = [
     "Transaction",
     "__version__",
     "open",
+    "open_book",
 ]
