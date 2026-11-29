@@ -89,3 +89,26 @@ fn unlearned_rotation_borrows_the_row_256_away() {
     let store = decode_file(&file_with(|f| f.extend(page))).unwrap();
     assert_eq!(**store.pages.get(&7).expect("page 7 decoded with the row learned at rotation 295"), l);
 }
+
+/// An empty page as files hold them: its number and nothing else, so neither a row-page header
+/// nor a row-page trailer.
+fn bare_empty_page(pn: u32, k: &Keys) -> Vec<u8> {
+    let mut l = [0u8; ROWS_END];
+    l[..4].copy_from_slice(&pn.to_le_bytes());
+    let mut page = encode_page(&l, k);
+    page[TRAILER_KIND] = 0;
+    page
+}
+
+#[test]
+fn correction_rows_learned_from_bare_empty_pages() {
+    let mut file = vec![0u8; PAGE];
+    for (pn, rows, k) in plan() {
+        file.extend(if rows == 0 { bare_empty_page(pn, &k) } else { encode_page(&numbered_page(pn, rows), &k) });
+    }
+    let store = decode_file(&file).unwrap();
+    assert!(store.unresolved.is_empty(), "{:?}", store.unresolved);
+    for (pn, rows, _) in plan().into_iter().filter(|p| p.1 > 0) {
+        assert_eq!(**store.pages.get(&pn).unwrap_or_else(|| panic!("page {pn} missing")), numbered_page(pn, rows), "page {pn}");
+    }
+}
