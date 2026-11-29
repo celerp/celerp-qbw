@@ -211,19 +211,17 @@ pub fn solve_sector(stored: &[u8], known: &[(usize, u8)]) -> Vec<SectorKey> {
     out
 }
 
-/// For each logical offset of sector 7 (0..496), where it is stored under rotation `r7`. The
-/// logical bytes are laid out as `L[0..T) ++ L[496..512) ++ L[T+16..496)` with `T = (496 - r7)
-/// mod 512` and stored at `(j + r7) mod 512`; when the 16-byte block wraps (r7 below 16 or above
-/// 496), the bytes landing past 496 fill the unused stored places in order. `None` for a
-/// rotation outside the sector.
+/// For each logical offset of sector 7 (0..496), where it is stored under rotation `r7`. Byte
+/// `x` sits at `n = (x + r7) mod 512`; when `n` is past the 496 stored places it moves back by the
+/// rotation to `(n + r7) mod 512`, and a byte still past them (rotations below 16 or above 496)
+/// fills the unused stored places in order. `None` for a rotation outside the sector.
 pub fn sector7_map(r7: u16) -> Option<[u16; S7]> {
     let r7 = usize::from(r7);
     if r7 >= SECTOR {
         return None;
     }
-    let t = (S7 + SECTOR - r7) % SECTOR;
-    let j = (0..t.min(S7)).chain(S7..SECTOR).chain(t + 16..S7).take(S7);
-    let mut at: Vec<Option<usize>> = j.map(|j| Some((j + r7) % SECTOR).filter(|&p| p < S7)).collect();
+    let place = |n: usize| if n < S7 { n } else { (n + r7) % SECTOR };
+    let mut at: Vec<Option<usize>> = (0..S7).map(|x| Some(place((x + r7) % SECTOR)).filter(|&p| p < S7)).collect();
     let mut used = [false; S7];
     for p in at.iter().flatten() {
         if std::mem::replace(&mut used[*p], true) {

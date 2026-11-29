@@ -137,6 +137,20 @@ fn sector7_map_is_a_permutation_for_every_rotation() {
 }
 
 #[test]
+fn sector7_map_past_the_stored_bytes_moves_back_by_the_rotation() {
+    // Rotation 501: logical bytes 0..6 fall on unstored places 501..507 and move back by the
+    // rotation to 490..496; bytes 6..11 would still land past 496 and fill the free places
+    // 485..490 in order; byte 11 onward sits at its rotated place from 0.
+    let map = sector7_map(501).unwrap();
+    assert_eq!(map[..12], [490, 491, 492, 493, 494, 495, 485, 486, 487, 488, 489, 0]);
+    assert_eq!(map[495], 484);
+    // Rotation 100: the 16 bytes whose places are unstored (396..412) move back by the rotation
+    // to 84..100; the rest keep their rotated places.
+    let map = sector7_map(100).unwrap();
+    assert_eq!((map[395], map[396], map[411], map[412], map[0]), (495, 84, 99, 0, 100));
+}
+
+#[test]
 fn hostile_pages_refused_bounded() {
     let page = encode_page(&logical_page(), &KEYS);
     assert!(sector0_keys(&page[..PAGE - 1], PAGE_NO).is_empty(), "truncated page");
