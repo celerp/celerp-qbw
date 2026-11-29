@@ -336,6 +336,15 @@ fn hostile_rows_refused_bounded() {
     assert_eq!(page_rows(&l).len(), 2, "row length past the page");
 }
 
+#[test]
+fn zero_numeric_reads_as_zero_whatever_its_exponent_byte() {
+    let cols = &book().catalog().columns[&ACCOUNTS_ID].clone();
+    for exponent_byte in [0u8, 0x80, 0x01, 0xFF] {
+        let row = walk(&account(1, "Checking", Some("1000"), 1, vec![0, exponent_byte]), cols).expect("row with a zero balance");
+        assert_eq!(row.iter().find(|c| &*c.0 == "opening_balance_amt").unwrap().1, d(0, 0), "exponent byte {exponent_byte:#x}");
+    }
+}
+
 /// The Python binding's fixtures are written from this builder: OPENQBW_WRITE_FIXTURES=1
 /// rewrites them; otherwise the committed files must equal the builder's output.
 #[test]

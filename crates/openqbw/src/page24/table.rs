@@ -225,6 +225,10 @@ fn value(dom: u16, width: u32, b: &[u8], o: usize) -> Option<(Read, usize)> {
                 return None;
             }
             let coef = digits.iter().rev().fold(0i128, |a, &d| a * 100 + i128::from(d));
+            if coef == 0 {
+                // Zero is stored with no digits and any sign and exponent byte.
+                return Some((Read::Value(Value::Decimal(Decimal::new(0, 0))), o + 2 + k));
+            }
             let e = i32::from(c & 0x7f) - 64;
             let (mantissa, scale) = if e >= 0 {
                 (coef.checked_mul(100i128.checked_pow(e as u32)?)?, 0)
