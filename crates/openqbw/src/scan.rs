@@ -281,6 +281,13 @@ pub enum WarningKind {
         /// Rows affected.
         tables: u64,
     },
+    /// Row pages of an Enterprise 23/24 file that did not decode; their
+    /// owners are unknown, so any table may be missing rows.
+    #[non_exhaustive]
+    UndecodedRowPages {
+        /// Pages affected.
+        pages: u64,
+    },
     /// Page-to-table attribution is unavailable, so records have no
     /// source table and header scans find nothing.
     AttributionGap(AttributionGap),
@@ -303,6 +310,7 @@ impl WarningKind {
             Self::SectorBoundaryAnchors { .. } => "sector_boundary_anchors",
             Self::LineItemsNotRead { .. } => "line_items_not_read",
             Self::InvalidRootPages { .. } => "invalid_root_pages",
+            Self::UndecodedRowPages { .. } => "undecoded_row_pages",
             Self::AttributionGap(_) => "attribution_gap",
             Self::Other(code) => code,
         }
@@ -381,6 +389,10 @@ impl fmt::Display for Warning {
                 f,
                 "{anchors} line-item anchors have a quantity other than 1.0; this version reads \
                  only quantity-1.0 lines, so these are missing from the results and totals"
+            ),
+            WarningKind::UndecodedRowPages { pages } => write!(
+                f,
+                "{pages} row pages did not decode; any table may be missing the rows they hold"
             ),
             WarningKind::InvalidRootPages { tables } => write!(
                 f,

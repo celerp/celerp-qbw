@@ -123,6 +123,24 @@ pub enum Error {
         /// All `E` pages.
         extent: u64,
     },
+    /// The file's catalog names no table of this name.
+    #[error("the file has no table named {table:?}")]
+    #[non_exhaustive]
+    UnknownTable {
+        /// The name asked for.
+        table: String,
+    },
+    /// A row of a table that no walk of the table's columns fits.
+    #[error("table {table:?}, page {page_number} offset {page_offset:#x}: row does not fit the table's columns")]
+    #[non_exhaustive]
+    UndecodableRow {
+        /// The table read.
+        table: String,
+        /// Page holding the row.
+        page_number: u64,
+        /// Offset of the row within the decoded page.
+        page_offset: usize,
+    },
 }
 
 /// Why a QBB backup could not be unpacked. Carried by [`Error::Backup`].
@@ -205,6 +223,10 @@ pub enum ErrorKind {
     TruncatedValue,
     /// [`Error::ContentOpaque`]
     ContentOpaque,
+    /// [`Error::UnknownTable`]
+    UnknownTable,
+    /// [`Error::UndecodableRow`]
+    UndecodableRow,
 }
 
 impl ErrorKind {
@@ -222,6 +244,8 @@ impl ErrorKind {
             Self::InvalidValueLength => "invalid_value_length",
             Self::TruncatedValue => "truncated_value",
             Self::ContentOpaque => "content_opaque",
+            Self::UnknownTable => "unknown_table",
+            Self::UndecodableRow => "undecodable_row",
         }
     }
 }
@@ -241,6 +265,8 @@ impl Error {
             Self::InvalidValueLength { .. } => ErrorKind::InvalidValueLength,
             Self::TruncatedValue { .. } => ErrorKind::TruncatedValue,
             Self::ContentOpaque { .. } => ErrorKind::ContentOpaque,
+            Self::UnknownTable { .. } => ErrorKind::UnknownTable,
+            Self::UndecodableRow { .. } => ErrorKind::UndecodableRow,
         }
     }
 
@@ -250,7 +276,8 @@ impl Error {
             Self::BadCrc { page_number, .. }
             | Self::BadTrailer { page_number }
             | Self::InvalidValueLength { page_number, .. }
-            | Self::TruncatedValue { page_number, .. } => Some(*page_number),
+            | Self::TruncatedValue { page_number, .. }
+            | Self::UndecodableRow { page_number, .. } => Some(*page_number),
             Self::Store { page_number, .. } => *page_number,
             _ => None,
         }
@@ -260,7 +287,8 @@ impl Error {
     pub fn page_offset(&self) -> Option<usize> {
         match self {
             Self::InvalidValueLength { page_offset, .. }
-            | Self::TruncatedValue { page_offset, .. } => Some(*page_offset),
+            | Self::TruncatedValue { page_offset, .. }
+            | Self::UndecodableRow { page_offset, .. } => Some(*page_offset),
             _ => None,
         }
     }

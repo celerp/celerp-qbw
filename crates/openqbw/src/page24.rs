@@ -278,6 +278,7 @@ pub fn plausibility(b: &[u8]) -> i64 {
 }
 
 pub mod store;
+pub mod table;
 
 #[cfg(test)]
 mod tests;
