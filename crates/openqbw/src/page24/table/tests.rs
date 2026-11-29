@@ -379,3 +379,63 @@ fn python_fixtures_match_the_builder() {
         assert!(std::fs::read(&path).is_ok_and(|b| b == bytes), "{name} differs from the builder: rerun with OPENQBW_WRITE_FIXTURES=1");
     }
 }
+
+/// The file with one more row page, page 7, owned by `owner`.
+fn file_with_page7(accounts: Vec<Vec<u8>>, owner: u32, rows: &[Vec<u8>]) -> Book {
+    let page = row_page(7, owner, rows);
+    Book::from_bytes(&file(accounts, |out| out.extend(encode_page(&page, &keys(0xD6))))).unwrap()
+}
+
+/// A forwarding stub: flags 0x04, then the page and slot the row moved to.
+fn stub(page: u32, slot: u16) -> Vec<u8> {
+    [vec![9, 0, 0x04], page.to_le_bytes().to_vec(), slot.to_le_bytes().to_vec()].concat()
+}
+
+#[test]
+fn moved_row_is_read_from_its_new_page_and_its_stub_is_not_a_row() {
+    let [checking, sales, rent]: [Vec<u8>; 3] = accounts().try_into().unwrap();
+    let book = file_with_page7(vec![checking.clone(), stub(7, 0), rent.clone()], ACCOUNTS_ID, &[sales.clone()]);
+    let rows = account_rows();
+    assert_eq!(book.rows(ACCOUNTS, &ReadOptions::strict()).unwrap().items, [rows[0].clone(), rows[2].clone(), rows[1].clone()]);
+    // A stub whose slot holds no row, or whose page belongs to another table, names a row
+    // that cannot be read.
+    for bad in [stub(7, 1), stub(7, u16::MAX), stub(6, 0), stub(99, 0)] {
+        let book = file_with_page7(vec![checking.clone(), bad, rent.clone()], ACCOUNTS_ID, &[sales.clone()]);
+        let err = book.rows(ACCOUNTS, &ReadOptions::strict()).unwrap_err();
+        assert!(matches!(&err, Error::UndecodableRow { page_number: 5, .. }), "{err:?}");
+    }
+}
+
+/// A journal line whose memo is stored outside the row: an inline prefix, then a zero byte,
+/// the text's length, its page, two zero bytes and its slot.
+fn line_with_outside_memo(target: i32, memo: &str, page: u32, slot: u16) -> Vec<u8> {
+    let minutes = ((MARCH_31 + EPOCH_DAYS) * 1440) as u32;
+    let mut outside = vec![0x80 | 8];
+    outside.extend_from_slice(&memo.as_bytes()[..8]);
+    outside.push(0);
+    outside.extend_from_slice(&(memo.len() as u32).to_le_bytes());
+    outside.extend_from_slice(&page.to_le_bytes());
+    outside.extend_from_slice(&[0, 0]);
+    outside.extend_from_slice(&slot.to_le_bytes());
+    let values = [target.to_le_bytes().to_vec(), 9i32.to_le_bytes().to_vec(), 1i32.to_le_bytes().to_vec(), minutes.to_le_bytes().to_vec(), num(false, 0, &[7]), outside, vec![0]];
+    data_row(&[true, true, true, true], &values)
+}
+
+/// The text a line's memo points to, stored as a row of its own: length, flags, the text.
+fn long_text_piece(memo: &str) -> Vec<u8> {
+    [vec![0, 0, 0], memo.as_bytes().to_vec()].concat()
+}
+
+#[test]
+fn long_text_a_row_points_to_is_not_a_row() {
+    let memo = "Invented change order: two more crates of sample widgets, delivered after the first load.";
+    let book = file_with_page7(accounts(), LINES_ID, &[line_with_outside_memo(5, memo, 7, 1), long_text_piece(memo)]);
+    let items = book.rows(LINES, &ReadOptions::strict()).unwrap().items;
+    assert_eq!(items.len(), lines().len() + 1);
+    assert_eq!(items.last().unwrap()[0], (Arc::from("target_id"), Some(Value::Int(5))));
+    // Text no row points to is not a row of the table either.
+    let book = file_with_page7(accounts(), LINES_ID, &[line_with_outside_memo(5, memo, 7, 2), long_text_piece(memo)]);
+    let err = book.rows(LINES, &ReadOptions::strict()).unwrap_err();
+    assert!(matches!(&err, Error::UndecodableRow { page_number: 7, page_offset, .. } if *page_offset > 0), "{err:?}");
+    assert_eq!(book.rows(LINES, &ReadOptions::lenient()).unwrap().rejected.len(), 1);
+}

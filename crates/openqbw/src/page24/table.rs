@@ -11,11 +11,17 @@
 //!   present columns in column-id order. A row written before columns were added to its table
 //!   stops early, so the walk drops trailing columns (up to [`MAX_DROPPED`]) until it ends
 //!   exactly at the row's end. A row no walk fits is undecodable.
+//! - A row that moved to another page leaves a stub behind: flags bit `0x04` and 9 bytes in all,
+//!   the new page (`u32`) and slot (`u16`) after the flags. The row is read on its new page; the
+//!   stub is not a row, unless its slot holds no row of the table.
+//! - Long text stored outside the row is an inline prefix, then a zero byte, the text's length
+//!   (`u32`), its page (`u32`), two zero bytes and its slot (`u16`). The text sits there as a row
+//!   of its own, which is not a row of the table.
 //!
 //! Binary values (present or null) and long text stored outside the row are walked over and left
 //! out of the row.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -29,6 +35,8 @@ pub const MAX_DROPPED: usize = 17;
 const TABLES: u32 = 1;
 const COLUMNS: u32 = 2;
 const OWNER: usize = 24;
+/// Flags bit of a stub left by a row that moved to another page.
+const MOVED: u8 = 0x04;
 /// Days from the file's day 0 (1600-02-29) to 1970-01-01.
 const EPOCH_DAYS: i64 = 135_081;
 
@@ -87,6 +95,11 @@ fn strip(r: &[u8]) -> std::borrow::Cow<'_, [u8]> {
     } else {
         r.into()
     }
+}
+
+/// Where a moved row went: the page and slot a stub names.
+fn moved_to(r: &[u8]) -> Option<(u32, usize)> {
+    (r.len() == 9 && r[2] & MOVED != 0).then(|| (u32_at(r, 3), u16_at(r, 7)))
 }
 
 /// The rows of logical page `l` whose stored length is the gap to the next row, with offsets.
@@ -182,6 +195,8 @@ fn binary(dom: u16) -> bool {
 enum Read {
     Value(Value),
     Skip,
+    /// Long text stored outside the row, at this page and slot.
+    Outside(u32, usize),
 }
 
 /// One value of domain `dom` at `o`; the value and the offset after it, or `None` when the bytes
@@ -254,8 +269,8 @@ fn value(dom: u16, width: u32, b: &[u8], o: usize) -> Option<(Read, usize)> {
                 // Long text stored outside the row: an inline prefix, then its length and a
                 // reference, 13 bytes in all.
                 let end = o + 1 + usize::from(f & 0x7f) + 13;
-                b.get(o..end)?;
-                return Some((Read::Skip, end));
+                let at = b.get(o..end)?;
+                return Some((Read::Outside(u32_at(at, at.len() - 8), u16_at(at, at.len() - 2)), end));
             };
             if binary(dom) {
                 Some((Read::Skip, end))
@@ -270,6 +285,11 @@ fn value(dom: u16, width: u32, b: &[u8], o: usize) -> Option<(Read, usize)> {
 /// The values of row `r` under `cols`, dropping trailing columns until the walk ends exactly at
 /// the row's end; `None` when no walk fits.
 pub fn walk(r: &[u8], cols: &[Column]) -> Option<Row> {
+    walk_outside(r, cols).map(|(row, _)| row)
+}
+
+/// As [`walk`], with the page and slot of each long text the row stores outside itself.
+fn walk_outside(r: &[u8], cols: &[Column]) -> Option<(Row, Vec<(u32, usize)>)> {
     let r = strip(r);
     'drop: for drop in 0..=MAX_DROPPED.min(cols.len()) {
         let cs = &cols[..cols.len() - drop];
@@ -278,6 +298,7 @@ pub fn walk(r: &[u8], cols: &[Column]) -> Option<Row> {
         let mut o = 3 + bitmap.len();
         let mut k = 0;
         let mut out = Row::with_capacity(cs.len());
+        let mut outside = Vec::new();
         for c in cs {
             if c.nullable {
                 let present = bitmap[k / 8] >> (7 - k % 8) & 1 == 1;
@@ -292,15 +313,17 @@ pub fn walk(r: &[u8], cols: &[Column]) -> Option<Row> {
             match value(c.domain, c.width, &r, o) {
                 Some((v, end)) if end <= r.len() => {
                     o = end;
-                    if let Read::Value(v) = v {
-                        out.push((c.name.clone(), Some(v)));
+                    match v {
+                        Read::Value(v) => out.push((c.name.clone(), Some(v))),
+                        Read::Outside(page, slot) => outside.push((page, slot)),
+                        Read::Skip => {}
                     }
                 }
                 _ => continue 'drop,
             }
         }
         if o == r.len() {
-            return Some(out);
+            return Some((out, outside));
         }
     }
     None
@@ -366,18 +389,43 @@ impl Book {
             }
             scan.warnings.push(Warning::new(WarningKind::UndecodedRowPages { pages: self.store.unresolved.len() as u64 }));
         }
+        let mut read = Vec::new();
+        let mut texts = HashSet::new();
         for (&p, l) in &self.store.pages {
             if u32_at(&l[..], OWNER) != id {
                 continue;
             }
             for (o, r) in page_rows(l) {
-                match walk(r, cols) {
-                    Some(row) => scan.items.push(row),
-                    None => scan.reject(Error::UndecodableRow { table: table.to_owned(), page_number: u64::from(p), page_offset: o }, options)?,
-                }
+                let row = match moved_to(r) {
+                    Some((page, slot)) if self.row_at(id, page, slot).is_some() => continue,
+                    Some(_) => None,
+                    None => walk_outside(r, cols).map(|(row, outside)| {
+                        texts.extend(outside.into_iter().filter_map(|(page, slot)| Some((page, self.row_at(id, page, slot)?))));
+                        row
+                    }),
+                };
+                read.push((p, o, row));
+            }
+        }
+        for (p, o, row) in read {
+            match row {
+                _ if texts.contains(&(p, o)) => {}
+                Some(row) => scan.items.push(row),
+                None => scan.reject(Error::UndecodableRow { table: table.to_owned(), page_number: u64::from(p), page_offset: o }, options)?,
             }
         }
         Ok(scan)
+    }
+
+    /// The offset of the row in slot `slot` of page `page`, when that page decoded and holds rows
+    /// of table `id`.
+    fn row_at(&self, id: u32, page: u32, slot: usize) -> Option<usize> {
+        let l = self.store.pages.get(&page).filter(|l| u32_at(&l[..], OWNER) == id)?;
+        if slot >= u16_at(&l[..], 22).min((ROWS_END - SLOTS) / 2) {
+            return None;
+        }
+        let at = SLOTS + u16_at(&l[..], SLOTS + 2 * slot);
+        page_rows(l).iter().any(|&(o, _)| o == at).then_some(at)
     }
 }
 
