@@ -12,7 +12,8 @@
 //!   stops early, so the walk drops trailing columns (up to [`MAX_DROPPED`]) until it ends
 //!   exactly at the row's end. A row no walk fits is undecodable.
 //!
-//! Binary values and long text stored outside the row are walked over and left out of the row.
+//! Binary values (present or null) and long text stored outside the row are walked over and left
+//! out of the row.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -171,6 +172,11 @@ impl Catalog {
     }
 }
 
+/// Whether domain `dom` holds binary values, which rows leave out whether present or null.
+fn binary(dom: u16) -> bool {
+    matches!(dom, 11 | 12 | 28)
+}
+
 enum Read {
     Value(Value),
     Skip,
@@ -233,7 +239,6 @@ fn value(dom: u16, width: u32, b: &[u8], o: usize) -> Option<(Read, usize)> {
         }
         7..=12 | 28 => {
             let f = *b.get(o)?;
-            let binary = matches!(dom, 11 | 12 | 28);
             let (bytes, end) = if width <= 255 || f < 0x80 {
                 (b.get(o + 1..o + 1 + usize::from(f))?, o + 1 + usize::from(f))
             } else if f == 0xff {
@@ -246,7 +251,7 @@ fn value(dom: u16, width: u32, b: &[u8], o: usize) -> Option<(Read, usize)> {
                 b.get(o..end)?;
                 return Some((Read::Skip, end));
             };
-            if binary {
+            if binary(dom) {
                 Some((Read::Skip, end))
             } else {
                 Some((Read::Value(Value::Text(bytes.iter().map(|&x| char::from(x)).collect())), end))
@@ -272,7 +277,9 @@ pub fn walk(r: &[u8], cols: &[Column]) -> Option<Row> {
                 let present = bitmap[k / 8] >> (7 - k % 8) & 1 == 1;
                 k += 1;
                 if !present {
-                    out.push((c.name.clone(), None));
+                    if !binary(c.domain) {
+                        out.push((c.name.clone(), None));
+                    }
                     continue;
                 }
             }
