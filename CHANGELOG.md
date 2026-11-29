@@ -4,10 +4,23 @@ All notable changes to this project will be documented here. The
 format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] - 2026-11-30
+
+First release as celerp-qbw, a modified version of OpenQBW published on
+PyPI as `celerp-qbw` (import name `openqbw`). It is not published to
+crates.io.
 
 ### Added
 
+- Table rows of QuickBooks Enterprise 23 and 24 company files: Python
+  `Book.rows(table)` returns every decoded row of a table named in the
+  catalog. Pages are decoded from their sector keys; a row that moved to
+  another page is read from its new place, and long text a row keeps
+  outside itself is not counted as a row.
+- `Error::UnknownTable` (no table of that name in the catalog) and
+  `Error::UndecodableRow` (a row no walk of the table's columns fits).
+- The warning `UndecodedRowPages` reports row pages that did not decode,
+  so any table may be missing rows.
 - Read the company database directly from zlib-compressed QBB backups
   (`openqbw catalog books.qbb`, `Reader::open`). A backup is recognised by its
   compound-file signature, not its extension. Thanks to @lems111 for the

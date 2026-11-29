@@ -1,8 +1,10 @@
-# openqbw (Python)
+# celerp-qbw
 
-Python bindings for [OpenQBW](https://github.com/Sigilweaver/OpenQBW), a
-read-only parser for QuickBooks `.qbw` files. Targets data-liberation
-and forensic workflows.
+A read-only parser for QuickBooks `.qbw` files, based on
+[OpenQBW](https://github.com/Sigilweaver/OpenQBW) (Apache-2.0). It adds
+reading the table rows of Enterprise 23 and 24 company files. The
+import name stays `openqbw`. This package is not affiliated with or
+endorsed by the OpenQBW project.
 
 > Prototype quality. See the parent repository's `README.md` and
 > `SPECIFICATION.md` for what is and is not yet supported.
@@ -10,7 +12,7 @@ and forensic workflows.
 ## Install
 
 ```bash
-pip install openqbw
+pip install celerp-qbw
 ```
 
 Python 3.10 or later. Wheels (abi3) are published for Linux, macOS and
@@ -20,7 +22,7 @@ To build from a clone instead:
 
 ```bash
 pip install maturin
-cd OpenQBW/crates/openqbw-py
+cd celerp-qbw/crates/openqbw-py
 maturin develop --release
 ```
 

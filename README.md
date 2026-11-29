@@ -1,3 +1,12 @@
+# celerp-qbw
+
+This is celerp-qbw, a modified version of [OpenQBW](https://github.com/Sigilweaver/OpenQBW)
+(Apache-2.0) that also reads the table rows of QuickBooks Enterprise 23 and
+24 company files. It is published on PyPI as `celerp-qbw`; the import name
+stays `openqbw`. It is not affiliated with or endorsed by the OpenQBW
+project. NOTICE lists the changed files. The rest of this README is the
+upstream text; its badges and links point to the upstream project.
+
 # OpenQBW
 
 [![CI](https://github.com/Sigilweaver/OpenQBW/actions/workflows/ci.yml/badge.svg)](https://github.com/Sigilweaver/OpenQBW/actions/workflows/ci.yml)
@@ -99,7 +108,7 @@ $ openqbw --help
 Python package (Python 3.10 or later; wheels for Linux, macOS and Windows):
 
 ```console
-$ pip install openqbw
+$ pip install celerp-qbw
 ```
 
 Rust library:

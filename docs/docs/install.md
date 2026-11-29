@@ -15,7 +15,7 @@ openqbw --help
 ## Python
 
 ```sh
-pip install openqbw
+pip install celerp-qbw
 ```
 
 Wheels are published for Python 3.10+ on Linux, macOS, and Windows.

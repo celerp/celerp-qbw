@@ -1,3 +1,5 @@
+// Modified by Celerp for celerp-qbw, 2026: see NOTICE.
+
 //! The crate error type.
 //!
 //! No `opensqlany` type appears in the public API of this type: page-store

@@ -1,3 +1,5 @@
+// Modified by Celerp for celerp-qbw, 2026: see NOTICE.
+
 //! QuickBooks `.qbw` file reader.
 //!
 //! Reads transaction headers, invoice and journal line items and the system

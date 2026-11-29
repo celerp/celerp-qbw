@@ -1,3 +1,5 @@
+// Modified by Celerp for celerp-qbw, 2026: see NOTICE.
+
 //! Options, results and warnings shared by every reading entry point.
 //!
 //! Strict is the default everywhere: input the decoder cannot read with

@@ -6,7 +6,7 @@ sidebar_label: Python quickstart
 # Python quickstart
 
 ```sh
-pip install openqbw
+pip install celerp-qbw
 ```
 
 ```python

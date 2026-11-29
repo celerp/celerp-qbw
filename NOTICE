@@ -13,3 +13,28 @@ You may obtain a copy of the License at
 QuickBooks(R) is a registered trademark of Intuit Inc.
 OpenQBW is an independent project and is not affiliated with,
 endorsed by, or sponsored by Intuit Inc.
+
+----------------------------------------------------------------------
+Modifications for celerp-qbw
+Copyright 2026 Celerp
+
+celerp-qbw is a modified version of OpenQBW, distributed under the
+Apache License, Version 2.0. It reads the table rows of QuickBooks
+Enterprise 23 and 24 company files (Book.rows in Python).
+
+Changed files:
+    crates/openqbw/src/error.rs
+    crates/openqbw/src/lib.rs
+    crates/openqbw/src/scan.rs
+    crates/openqbw-py/src/lib.rs
+    crates/openqbw-py/python/openqbw/__init__.py
+    crates/openqbw-py/python/openqbw/_openqbw.pyi
+    crates/openqbw-py/pyproject.toml, crates/openqbw-py/README.md,
+    Cargo.toml, crates/openqbw-py/Cargo.toml (package name and version)
+    .github/workflows (publishes celerp-qbw to PyPI; the upstream release
+    workflow is removed)
+
+Added files:
+    crates/openqbw/src/page24.rs and crates/openqbw/src/page24/
+    crates/openqbw-py/tests/test_rows.py
+    crates/openqbw/tests/data/synthetic-rows*.qbw (synthetic test files)

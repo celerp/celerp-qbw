@@ -1,3 +1,4 @@
+# Modified by Celerp for celerp-qbw, 2026: see NOTICE.
 """Read QuickBooks company files (.qbw).
 
 >>> import openqbw

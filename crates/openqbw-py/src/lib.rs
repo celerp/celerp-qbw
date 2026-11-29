@@ -1,3 +1,5 @@
+// Modified by Celerp for celerp-qbw, 2026: see NOTICE.
+
 //! Python bindings for the `openqbw` crate.
 //!
 //! The native module is `openqbw._openqbw`; the `openqbw` package
