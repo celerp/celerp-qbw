@@ -336,6 +336,22 @@ fn hostile_rows_refused_bounded() {
     assert_eq!(page_rows(&l).len(), 2, "row length past the page");
 }
 
+/// Column list page 7: a definition lying wholly in sectors 0..=6, then rows that reach into
+/// sector 7, encoded at a sector-7 rotation no empty page of the file teaches a correction row
+/// for, so sector 7 cannot be solved.
+fn column_page_without_sector7() -> Vec<u8> {
+    let def = column_row(&(LINES_ID, 22, 24, false, 1, 0, 9122, "is_void_bool"));
+    encode_page(&row_page(7, COLUMNS, &[def, vec![0; 300], vec![0; 212]]), &Keys { r0: 150, ..keys(0xD6) })
+}
+
+#[test]
+fn catalog_reads_definitions_from_pages_whose_sector7_did_not_decode() {
+    let book = Book::from_bytes(&file(accounts(), |f| f.extend(column_page_without_sector7()))).unwrap();
+    assert_eq!(book.store().unresolved, vec![7]);
+    let void = book.catalog().columns[&LINES_ID].iter().find(|c| c.id == 22).map(|c| (&*c.name, c.domain, c.object_id));
+    assert_eq!(void, Some(("is_void_bool", 24, 9122)));
+}
+
 #[test]
 fn zero_numeric_reads_as_zero_whatever_its_exponent_byte() {
     let cols = &book().catalog().columns[&ACCOUNTS_ID].clone();

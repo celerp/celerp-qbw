@@ -45,6 +45,9 @@ pub struct Store {
     pub pages: BTreeMap<u32, Box<[u8; ROWS_END]>>,
     /// Row pages with no key or no sector-7 solve.
     pub unresolved: Vec<u32>,
+    /// Sectors 0..=6 of the unresolved pages that have a key but no sector-7 solve: the rows
+    /// lying wholly in them still read (see [`low_rows`]).
+    pub partial: BTreeMap<u32, Box<[u8; LOW_END]>>,
 }
 
 fn sector(page: &[u8], s: usize) -> &[u8] {
@@ -329,12 +332,16 @@ pub fn decode_file(file: &[u8]) -> Result<Store> {
     let table = correction_table((0..file.len() / PAGE).filter_map(|p| empty_page_key(page(p), p as u32).and_then(|k| learn_row(page(p), p as u32, &k))).collect());
     for (p, k) in &keyed {
         let (pg, q) = (page(*p), phase(*p, k));
-        let decoded = decode_page(pg, k, q, &table);
-        match decoded {
-            Some(l) => {
+        match decode_page(pg, k, q, &table) {
+            Ok(l) => {
                 store.pages.insert(*p as u32, Box::new(l));
             }
-            None => store.unresolved.push(*p as u32),
+            Err(low) => {
+                store.unresolved.push(*p as u32);
+                if let Some(low) = low {
+                    store.partial.insert(*p as u32, Box::new(low));
+                }
+            }
         }
     }
     store.unresolved.sort_unstable();
@@ -344,10 +351,11 @@ pub fn decode_file(file: &[u8]) -> Result<Store> {
 /// One keyed page: low sectors by the rotation rule; sector 7 under the predicted rotation, its
 /// main correction row and base `B + 7`, the most plausible solve matching the row lengths. When
 /// that page does not chain to 0xFFC, the low sectors are repaired from row lengths and the wider
-/// search is tried; its solve replaces the first only when the whole page chains.
-fn decode_page(pg: &[u8], k: &PageKey, q: u8, table: &HashMap<u16, Vec<[u8; S7]>>) -> Option<[u8; ROWS_END]> {
-    let mut low = decode_low(pg, &low_keys(k, q))?;
-    let starts = row_starts(&low)?;
+/// search is tried; its solve replaces the first only when the whole page chains. With no
+/// sector-7 solve, the (repaired) low sectors when their slot directory reads.
+fn decode_page(pg: &[u8], k: &PageKey, q: u8, table: &HashMap<u16, Vec<[u8; S7]>>) -> std::result::Result<[u8; ROWS_END], Option<[u8; LOW_END]>> {
+    let mut low = decode_low(pg, &low_keys(k, q)).ok_or(None)?;
+    let starts = row_starts(&low).ok_or(None)?;
     let r7 = r7_of(k.s0.rot, q);
     let mut first = None;
     if let Some(c) = table.get(&r7).and_then(|v| v.first()) {
@@ -360,11 +368,23 @@ fn decode_page(pg: &[u8], k: &PageKey, q: u8, table: &HashMap<u16, Vec<[u8; S7]>
         });
         first = best.map(|(_, lg)| assemble(&low, &lg));
     }
-    if first.as_ref().is_some_and(|l| closes(l, &starts, ROWS_END)) {
-        return first;
+    if let Some(l) = first.filter(|l| closes(l, &starts, ROWS_END)) {
+        return Ok(l);
     }
     repair_low(pg, &mut low, &starts, k.s0.rot, q);
-    solve7_wide(pg, &low, &starts, k, q, table).or(first)
+    solve7_wide(pg, &low, &starts, k, q, table).or(first).ok_or(Some(low))
+}
+
+/// The rows of the low sectors `low` of a page with no sector 7 that end before sector 7 and
+/// whose stored length is the gap to the next row, with offsets.
+pub fn low_rows(low: &[u8; LOW_END]) -> Vec<(usize, &[u8])> {
+    let Some(starts) = row_starts(low) else { return Vec::new() };
+    row_chain(low, &starts, LOW_END)
+        .into_iter()
+        .zip(starts.iter().skip(1).copied().chain([ROWS_END]))
+        .filter(|&((s, ok), next)| ok && next <= LOW_END && next - s >= 3)
+        .map(|((s, _), next)| (s, &low[s..next]))
+        .collect()
 }
 
 #[cfg(test)]

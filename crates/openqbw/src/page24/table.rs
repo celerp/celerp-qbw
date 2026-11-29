@@ -19,7 +19,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::Arc;
 
-use super::store::{decode_file, Store};
+use super::store::{decode_file, low_rows, Store};
 use super::{u16_at, ROWS_END, SLOTS};
 use crate::scan::{ReadOptions, Scan, Warning, WarningKind};
 use crate::{Decimal, Error, Result};
@@ -126,12 +126,14 @@ impl Catalog {
         let mut defs: HashMap<(u32, u32), HashMap<Column, usize>> = HashMap::new();
         let mut tables: BTreeMap<String, u32> = BTreeMap::new();
         let mut first: HashMap<u32, String> = HashMap::new();
-        for l in store.pages.values() {
-            let owner = u32_at(&l[..], OWNER);
+        // Pages with no sector 7 still give the rows wholly in their low sectors.
+        let decoded = store.pages.values().map(|l| (u32_at(&l[..], OWNER), page_rows(l)));
+        let partial = store.partial.values().map(|l| (u32_at(&l[..], OWNER), low_rows(l)));
+        for (owner, rows) in decoded.chain(partial) {
             if owner != TABLES && owner != COLUMNS {
                 continue;
             }
-            for (_, r) in page_rows(l) {
+            for (_, r) in rows {
                 let r = strip(r);
                 if owner == COLUMNS {
                     if r.len() < 40 || r[14] != 1 || !matches!(r[15], b'Y' | b'N') {
