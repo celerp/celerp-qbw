@@ -75,6 +75,13 @@ pub fn header_ok(h: &[u8]) -> bool {
 /// Every key for stored sector 0 under which the page's number `page_no` reads at the start of a
 /// valid header. A page that is not 4096 bytes gives none.
 pub fn sector0_keys(page: &[u8], page_no: u32) -> Vec<SectorKey> {
+    sector0_anchors(page, page_no).into_iter().filter(|&k| decode_sector(&page[..SECTOR], k).is_some_and(|h| header_ok(&h))).collect()
+}
+
+/// Every key for stored sector 0 under which the page's number `page_no` reads (at any place,
+/// with no header check: an empty page's header is not a row page's). A page that is not 4096
+/// bytes gives none.
+pub fn sector0_anchors(page: &[u8], page_no: u32) -> Vec<SectorKey> {
     let mut out = Vec::new();
     if page.len() != PAGE {
         return out;
@@ -86,10 +93,7 @@ pub fn sector0_keys(page: &[u8], page_no: u32) -> Vec<SectorKey> {
         for pos in 0..SECTOR {
             let base = off(pos).wrapping_sub(pat[0]);
             if (1..4).all(|k| off((pos + k) % SECTOR).wrapping_sub(base) == pat[k]) {
-                let key = SectorKey { rot: pos as u16, step, base };
-                if decode_sector(raw, key).is_some_and(|h| header_ok(&h)) {
-                    out.push(key);
-                }
+                out.push(SectorKey { rot: pos as u16, step, base });
             }
         }
     }

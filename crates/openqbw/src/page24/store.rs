@@ -5,7 +5,8 @@
 //!   other sectors are the ones that leave the most zero bytes under the page base `B + s`;
 //! - the pairing phase comes from the steps, or else from the phase the neighbouring pages in the
 //!   same group of 32 follow;
-//! - the sector-7 correction rows are learned from the file's empty pages (sectors 1..=6 all zero),
+//! - the sector-7 correction rows are learned from the file's empty pages (sectors 1..=6 all zero;
+//!   these pages carry no row-page trailer, so every page of the file is tried),
 //!   where the stored sector 7 minus its additive keystream is `d * C` with every `C` byte in 0..=16;
 //! - a low sector whose row lengths do not read is solved again from those row lengths, and sector
 //!   7 is accepted only when its row lengths agree (a fallback search is accepted only when every
@@ -22,6 +23,8 @@ use crate::{Error, Result};
 pub const MAX_PAGES: usize = 1 << 20;
 const TRAILER_KIND: usize = 0xFF2;
 const GROUP: usize = 32;
+/// Zero bytes (of 512) a sector of an empty page decodes to.
+const EMPTY_ZEROS: u16 = 510;
 
 /// The keys of one page found from the page alone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,9 +64,19 @@ fn best_step(stored: &[u8], base: u8) -> (u8, u16) {
 /// zero-maximising steps of the other sectors; the key with the most zero bytes over the page,
 /// `None` when no key or a tie.
 pub fn page_key(page: &[u8], page_no: u32) -> Option<PageKey> {
+    best_key(sector0_keys(page, page_no), page)
+}
+
+/// The keys of an empty page (its header is not a row page's, so sector 0 is keyed by the page
+/// number alone): as [`page_key`], `Some` only when sectors 1..=6 decode to zeros.
+fn empty_page_key(page: &[u8], page_no: u32) -> Option<PageKey> {
+    best_key(sector0_anchors(page, page_no), page).filter(|k| k.zeros[1..7].iter().all(|&z| z >= EMPTY_ZEROS))
+}
+
+fn best_key(s0_keys: Vec<SectorKey>, page: &[u8]) -> Option<PageKey> {
     let mut best: Option<(u32, PageKey)> = None;
     let mut tie = false;
-    for s0 in sector0_keys(page, page_no) {
+    for s0 in s0_keys {
         let mut steps = [s0.step; 8];
         let mut z = [zeros(sector(page, 0), s0.base, s0.step); 8];
         for s in 1..8 {
@@ -117,7 +130,7 @@ fn known7(starts: &[usize]) -> Vec<(usize, u8)> {
 /// (sectors 1..=6 decode to zeros), its number reads once in sector 0, and the pairing is known
 /// from its steps.
 fn learn_row(page: &[u8], page_no: u32, k: &PageKey) -> Option<(u16, [u8; S7])> {
-    if k.zeros[1..7].iter().any(|&z| z < 510) {
+    if k.zeros[1..7].iter().any(|&z| z < EMPTY_ZEROS) {
         return None;
     }
     let s0: Vec<u8> = sector(page, 0).iter().enumerate().map(|(i, b)| b.wrapping_sub(k.s0.base).wrapping_sub((i as u8).wrapping_mul(k.s0.step))).collect();
@@ -312,7 +325,8 @@ pub fn decode_file(file: &[u8]) -> Result<Store> {
     }
     let group_d: HashMap<usize, u8> = votes.into_iter().map(|(g, v)| (g, v.into_iter().max_by_key(|&(d, n)| (n, std::cmp::Reverse(d))).map_or(0, |x| x.0))).collect();
     let phase = |p: usize, k: &PageKey| pairing(&k.steps).or_else(|| group_d.get(&(p / GROUP)).map(|d| k.s0.base.wrapping_add(*d) & 1)).unwrap_or(0);
-    let table = correction_table(keyed.iter().filter_map(|(p, k)| learn_row(page(*p), *p as u32, k)).collect());
+    // Empty pages carry no row-page trailer, so the correction rows are learned over every page.
+    let table = correction_table((0..file.len() / PAGE).filter_map(|p| empty_page_key(page(p), p as u32).and_then(|k| learn_row(page(p), p as u32, &k))).collect());
     for (p, k) in &keyed {
         let (pg, q) = (page(*p), phase(*p, k));
         let decoded = decode_page(pg, k, q, &table);
