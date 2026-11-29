@@ -51,6 +51,7 @@ mod nullability;
 mod opaque;
 mod open;
 mod owner_bridge;
+pub mod page24;
 mod page_attribution;
 mod qbb;
 mod reader;
