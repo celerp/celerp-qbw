@@ -212,26 +212,21 @@ pub fn solve_sector(stored: &[u8], known: &[(usize, u8)]) -> Vec<SectorKey> {
 }
 
 /// For each logical offset of sector 7 (0..496), where it is stored under rotation `r7`. Byte
-/// `x` sits at `n = (x + r7) mod 512`; when `n` is past the 496 stored places it moves back by the
-/// rotation to `(n + r7) mod 512`, and a byte still past them (rotations below 16 or above 496)
-/// fills the unused stored places in order. `None` for a rotation outside the sector.
+/// `x` sits at `n = (x + r7) mod 512`; while `n` is past the 496 stored places it moves back by the
+/// rotation, `n = (n + r7) mod 512`. Adding `r7` permutes the 512 places, so this walk gives every
+/// byte its own stored place. `None` for a rotation outside the sector.
 pub fn sector7_map(r7: u16) -> Option<[u16; S7]> {
     let r7 = usize::from(r7);
     if r7 >= SECTOR {
         return None;
     }
-    let place = |n: usize| if n < S7 { n } else { (n + r7) % SECTOR };
-    let mut at: Vec<Option<usize>> = (0..S7).map(|x| Some(place((x + r7) % SECTOR)).filter(|&p| p < S7)).collect();
-    let mut used = [false; S7];
-    for p in at.iter().flatten() {
-        if std::mem::replace(&mut used[*p], true) {
-            return None;
-        }
-    }
-    let mut free = (0..S7).filter(|&p| !used[p]);
     let mut out = [0u16; S7];
-    for (x, slot) in at.iter_mut().enumerate() {
-        out[x] = slot.or_else(|| free.next())? as u16;
+    for (x, slot) in out.iter_mut().enumerate() {
+        let mut n = (x + r7) % SECTOR;
+        while n >= S7 {
+            n = (n + r7) % SECTOR;
+        }
+        *slot = n as u16;
     }
     Some(out)
 }

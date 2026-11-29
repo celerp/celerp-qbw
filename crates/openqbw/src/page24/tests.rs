@@ -139,8 +139,8 @@ fn sector7_map_is_a_permutation_for_every_rotation() {
 #[test]
 fn sector7_map_past_the_stored_bytes_moves_back_by_the_rotation() {
     // Rotation 501: logical bytes 0..6 fall on unstored places 501..507 and move back by the
-    // rotation to 490..496; bytes 6..11 would still land past 496 and fill the free places
-    // 485..490 in order; byte 11 onward sits at its rotated place from 0.
+    // rotation to 490..496; bytes 6..11 land past 496 again and move back once more to
+    // 485..490; byte 11 onward sits at its rotated place from 0.
     let map = sector7_map(501).unwrap();
     assert_eq!(map[..12], [490, 491, 492, 493, 494, 495, 485, 486, 487, 488, 489, 0]);
     assert_eq!(map[495], 484);
@@ -148,6 +148,15 @@ fn sector7_map_past_the_stored_bytes_moves_back_by_the_rotation() {
     // to 84..100; the rest keep their rotated places.
     let map = sector7_map(100).unwrap();
     assert_eq!((map[395], map[396], map[411], map[412], map[0]), (495, 84, 99, 0, 100));
+}
+
+#[test]
+fn sector7_map_moves_back_by_the_rotation_until_stored() {
+    // Rotation 509: logical bytes 0..3 fall on 509..511 and move back by the rotation, 506..508,
+    // 503..505 and on, until each lands among the stored places: 494, 495, then 496 (unstored)
+    // moves once more to 493. Filling free places in order put them at 493, 494, 495.
+    let map = sector7_map(509).unwrap();
+    assert_eq!(map[..4], [494, 495, 493, 0]);
 }
 
 #[test]
