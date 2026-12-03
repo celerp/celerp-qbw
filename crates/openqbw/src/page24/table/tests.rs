@@ -230,6 +230,16 @@ fn account_rows() -> Vec<Row> {
         .collect()
 }
 
+/// Every row of `table`, read page by page as a caller of [`Book::rows`] does.
+fn read_all(book: &Book, table: &str, options: &ReadOptions) -> Result<Scan<Row>> {
+    let mut rows = book.rows(table, options)?;
+    let mut items = Vec::new();
+    while let Some(page) = book.next_rows(&mut rows)? {
+        items.extend(page);
+    }
+    Ok(Scan { items, rejected: rows.scan.rejected, warnings: rows.scan.warnings })
+}
+
 fn book() -> Book {
     Book::from_bytes(&file(accounts(), |_| {})).unwrap()
 }
@@ -252,14 +262,14 @@ fn catalog_names_tables_and_newest_column_definitions() {
 
 #[test]
 fn rows_read_back_typed_and_binary_left_out() {
-    let scan = book().rows(ACCOUNTS, &ReadOptions::strict()).unwrap();
+    let scan = read_all(&book(), ACCOUNTS, &ReadOptions::strict()).unwrap();
     assert!(scan.rejected.is_empty() && scan.warnings.is_empty());
     assert_eq!(scan.items, account_rows());
 }
 
 #[test]
 fn rows_written_before_a_column_was_added_drop_it() {
-    let scan = book().rows(LINES, &ReadOptions::strict()).unwrap();
+    let scan = read_all(&book(), LINES, &ReadOptions::strict()).unwrap();
     let amounts = [d(100, 0), d(-100, 0), d(4550, 2), d(-4550, 2)];
     let want: Vec<Row> = [(1, 1, 1), (2, 1, 2), (3, 2, 3), (4, 2, 1)]
         .into_iter()
@@ -285,16 +295,16 @@ fn rows_written_before_a_column_was_added_drop_it() {
 
 #[test]
 fn unknown_table_refused() {
-    let err = book().rows("no_such_table", &ReadOptions::strict()).unwrap_err();
+    let err = read_all(&book(), "no_such_table", &ReadOptions::strict()).unwrap_err();
     assert!(matches!(&err, Error::UnknownTable { table } if table == "no_such_table"), "{err:?}");
 }
 
 #[test]
 fn undecodable_row_refused_unless_lenient() {
     let book = Book::from_bytes(&file(bad_accounts(), |_| {})).unwrap();
-    let err = book.rows(ACCOUNTS, &ReadOptions::strict()).unwrap_err();
+    let err = read_all(&book, ACCOUNTS, &ReadOptions::strict()).unwrap_err();
     assert!(matches!(&err, Error::UndecodableRow { table, page_number: 5, .. } if table == ACCOUNTS), "{err:?}");
-    let scan = book.rows(ACCOUNTS, &ReadOptions::lenient()).unwrap();
+    let scan = read_all(&book, ACCOUNTS, &ReadOptions::lenient()).unwrap();
     assert_eq!(scan.items, account_rows()[..2]);
     assert_eq!(scan.rejected.len(), 1);
 }
@@ -303,9 +313,9 @@ fn undecodable_row_refused_unless_lenient() {
 fn undecoded_row_page_refused_unless_lenient() {
     let book = Book::from_bytes(&file(accounts(), |f| f.extend(noise_page()))).unwrap();
     assert_eq!(book.store().unresolved, vec![7]);
-    let err = book.rows(ACCOUNTS, &ReadOptions::strict()).unwrap_err();
+    let err = read_all(&book, ACCOUNTS, &ReadOptions::strict()).unwrap_err();
     assert!(matches!(err, Error::Store { page_number: Some(7), .. }), "{err:?}");
-    let scan = book.rows(ACCOUNTS, &ReadOptions::default().with_leniency(Leniency::RECORDS)).unwrap();
+    let scan = read_all(&book, ACCOUNTS, &ReadOptions::default().with_leniency(Leniency::RECORDS)).unwrap();
     assert_eq!(scan.items, account_rows());
     assert!(matches!(scan.warnings[..], [Warning { kind: WarningKind::UndecodedRowPages { pages: 1 }, .. }]), "{:?}", scan.warnings);
 }
@@ -396,12 +406,12 @@ fn moved_row_is_read_from_its_new_page_and_its_stub_is_not_a_row() {
     let [checking, sales, rent]: [Vec<u8>; 3] = accounts().try_into().unwrap();
     let book = file_with_page7(vec![checking.clone(), stub(7, 0), rent.clone()], ACCOUNTS_ID, &[sales.clone()]);
     let rows = account_rows();
-    assert_eq!(book.rows(ACCOUNTS, &ReadOptions::strict()).unwrap().items, [rows[0].clone(), rows[2].clone(), rows[1].clone()]);
+    assert_eq!(read_all(&book, ACCOUNTS, &ReadOptions::strict()).unwrap().items, [rows[0].clone(), rows[2].clone(), rows[1].clone()]);
     // A stub whose slot holds no row, or whose page belongs to another table, names a row
     // that cannot be read.
     for bad in [stub(7, 1), stub(7, u16::MAX), stub(6, 0), stub(99, 0)] {
         let book = file_with_page7(vec![checking.clone(), bad, rent.clone()], ACCOUNTS_ID, &[sales.clone()]);
-        let err = book.rows(ACCOUNTS, &ReadOptions::strict()).unwrap_err();
+        let err = read_all(&book, ACCOUNTS, &ReadOptions::strict()).unwrap_err();
         assert!(matches!(&err, Error::UndecodableRow { page_number: 5, .. }), "{err:?}");
     }
 }
@@ -430,12 +440,24 @@ fn long_text_piece(memo: &str) -> Vec<u8> {
 fn long_text_a_row_points_to_is_not_a_row() {
     let memo = "Invented change order: two more crates of sample widgets, delivered after the first load.";
     let book = file_with_page7(accounts(), LINES_ID, &[line_with_outside_memo(5, memo, 7, 1), long_text_piece(memo)]);
-    let items = book.rows(LINES, &ReadOptions::strict()).unwrap().items;
+    let items = read_all(&book, LINES, &ReadOptions::strict()).unwrap().items;
     assert_eq!(items.len(), lines().len() + 1);
     assert_eq!(items.last().unwrap()[0], (Arc::from("target_id"), Some(Value::Int(5))));
     // Text no row points to is not a row of the table either.
     let book = file_with_page7(accounts(), LINES_ID, &[line_with_outside_memo(5, memo, 7, 2), long_text_piece(memo)]);
-    let err = book.rows(LINES, &ReadOptions::strict()).unwrap_err();
+    let err = read_all(&book, LINES, &ReadOptions::strict()).unwrap_err();
     assert!(matches!(&err, Error::UndecodableRow { page_number: 7, page_offset, .. } if *page_offset > 0), "{err:?}");
-    assert_eq!(book.rows(LINES, &ReadOptions::lenient()).unwrap().rejected.len(), 1);
+    assert_eq!(read_all(&book, LINES, &ReadOptions::lenient()).unwrap().rejected.len(), 1);
+}
+
+#[test]
+fn rows_are_read_one_row_page_at_a_time() {
+    let [checking, sales, rent]: [Vec<u8>; 3] = accounts().try_into().unwrap();
+    let book = file_with_page7(vec![checking, rent], ACCOUNTS_ID, &[sales]);
+    let all = account_rows();
+    let mut rows = book.rows(ACCOUNTS, &ReadOptions::strict()).unwrap();
+    assert_eq!(book.next_rows(&mut rows).unwrap(), Some(vec![all[0].clone(), all[2].clone()]));
+    assert_eq!(book.next_rows(&mut rows).unwrap(), Some(vec![all[1].clone()]));
+    assert_eq!(book.next_rows(&mut rows).unwrap(), None);
+    assert!(rows.rejected().is_empty() && rows.warnings().is_empty());
 }

@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "celerp-qbw"
-version = "0.3.0"
+version = "0.4.0"
 description = "QuickBooks .qbw file reader for Python, based on OpenQBW (Apache-2.0)"
 keywords = ["quickbooks", "qbw", "accounting", "parser"]
 readme = "README.md"

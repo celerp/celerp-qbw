@@ -26,6 +26,7 @@ from ._openqbw import (
     Rejected,
     ScanReport,
     Table,
+    TableRows,
     Transaction,
     __version__,
 )
@@ -45,6 +46,7 @@ __all__ = [
     "Rejected",
     "ScanReport",
     "Table",
+    "TableRows",
     "Transaction",
     "__version__",
     "open",

@@ -329,6 +329,32 @@ fn walk_outside(r: &[u8], cols: &[Column]) -> Option<(Row, Vec<(u32, usize)>)> {
     None
 }
 
+/// Where a read of one table's rows has got to (see [`Book::rows`]).
+#[derive(Debug)]
+pub struct TableRows {
+    table: String,
+    id: u32,
+    /// Row pages of the table still to read, the next one last.
+    pages: Vec<u32>,
+    /// Long text other rows of the table point to: not rows of the table.
+    texts: HashSet<(u32, usize)>,
+    options: ReadOptions,
+    scan: Scan<Row>,
+}
+
+impl TableRows {
+    /// Rows skipped so far under [`crate::Leniency::RECORDS`], each with the error that would
+    /// have been returned. Always empty in strict mode.
+    pub fn rejected(&self) -> &[Error] {
+        &self.scan.rejected
+    }
+
+    /// Conditions that apply to the whole read, in both modes.
+    pub fn warnings(&self) -> &[Warning] {
+        &self.scan.warnings
+    }
+}
+
 /// A decoded Enterprise 23/24 company file and its catalog.
 #[derive(Debug)]
 pub struct Book {
@@ -371,17 +397,17 @@ impl Book {
         &self.catalog
     }
 
-    /// Every row of `table`, in page order.
+    /// The rows of `table`, in page order, read one row page at a time by [`Book::next_rows`]:
+    /// a caller holds the rows of one page at a time, never the whole table, so it can stop
+    /// part way through a table larger than it will hold.
     ///
     /// # Errors
     /// [`Error::UnknownTable`] when the catalog does not name it. In strict mode, a row page that
     /// did not decode ([`Error::Store`] with its page number; its owner is unknown, so it may
-    /// hold rows of this table) and a row no walk fits ([`Error::UndecodableRow`]). Under
-    /// [`crate::Leniency::RECORDS`] the rows are listed in [`Scan::rejected`] and the pages are
-    /// counted in a [`WarningKind::UndecodedRowPages`] warning.
-    pub fn rows(&self, table: &str, options: &ReadOptions) -> Result<Scan<Row>> {
+    /// hold rows of this table). Under [`crate::Leniency::RECORDS`] the pages are counted in a
+    /// [`WarningKind::UndecodedRowPages`] warning instead.
+    pub fn rows(&self, table: &str, options: &ReadOptions) -> Result<TableRows> {
         let id = *self.catalog.tables.get(table).ok_or_else(|| Error::UnknownTable { table: table.to_owned() })?;
-        let cols = self.catalog.columns.get(&id).map_or(&[][..], Vec::as_slice);
         let mut scan = Scan::default();
         if let Some(&p) = self.store.unresolved.first() {
             if !options.skips_records() {
@@ -389,32 +415,61 @@ impl Book {
             }
             scan.warnings.push(Warning::new(WarningKind::UndecodedRowPages { pages: self.store.unresolved.len() as u64 }));
         }
-        let mut read = Vec::new();
+        // Long text a row keeps outside itself sits as a row of its own, possibly on an earlier
+        // page: one walk over the table finds it before any row is returned, holding only where
+        // each text sits.
+        let cols = self.columns(id);
+        let mut pages = Vec::new();
         let mut texts = HashSet::new();
         for (&p, l) in &self.store.pages {
             if u32_at(&l[..], OWNER) != id {
                 continue;
             }
+            pages.push(p);
+            for (_, r) in page_rows(l) {
+                if moved_to(r).is_none()
+                    && let Some((_, outside)) = walk_outside(r, cols)
+                {
+                    texts.extend(outside.into_iter().filter_map(|(page, slot)| Some((page, self.row_at(id, page, slot)?))));
+                }
+            }
+        }
+        pages.reverse();
+        Ok(TableRows { table: table.to_owned(), id, pages, texts, options: *options, scan })
+    }
+
+    /// The rows of the next row page of `rows` that holds any, or `None` once every page is read.
+    ///
+    /// # Errors
+    /// In strict mode, a row no walk fits ([`Error::UndecodableRow`]). Under
+    /// [`crate::Leniency::RECORDS`] it is listed in [`TableRows::rejected`] instead.
+    pub fn next_rows(&self, rows: &mut TableRows) -> Result<Option<Vec<Row>>> {
+        let cols = self.columns(rows.id);
+        while let Some(p) = rows.pages.pop() {
+            let Some(l) = self.store.pages.get(&p) else { continue };
             for (o, r) in page_rows(l) {
+                if rows.texts.contains(&(p, o)) {
+                    continue;
+                }
                 let row = match moved_to(r) {
-                    Some((page, slot)) if self.row_at(id, page, slot).is_some() => continue,
+                    Some((page, slot)) if self.row_at(rows.id, page, slot).is_some() => continue,
                     Some(_) => None,
-                    None => walk_outside(r, cols).map(|(row, outside)| {
-                        texts.extend(outside.into_iter().filter_map(|(page, slot)| Some((page, self.row_at(id, page, slot)?))));
-                        row
-                    }),
+                    None => walk_outside(r, cols).map(|(row, _)| row),
                 };
-                read.push((p, o, row));
+                match row {
+                    Some(row) => rows.scan.items.push(row),
+                    None => rows.scan.reject(Error::UndecodableRow { table: rows.table.clone(), page_number: u64::from(p), page_offset: o }, &rows.options)?,
+                }
+            }
+            if !rows.scan.items.is_empty() {
+                return Ok(Some(std::mem::take(&mut rows.scan.items)));
             }
         }
-        for (p, o, row) in read {
-            match row {
-                _ if texts.contains(&(p, o)) => {}
-                Some(row) => scan.items.push(row),
-                None => scan.reject(Error::UndecodableRow { table: table.to_owned(), page_number: u64::from(p), page_offset: o }, options)?,
-            }
-        }
-        Ok(scan)
+        Ok(None)
+    }
+
+    fn columns(&self, id: u32) -> &[Column] {
+        self.catalog.columns.get(&id).map_or(&[][..], Vec::as_slice)
     }
 
     /// The offset of the row in slot `slot` of page `page`, when that page decoded and holds rows

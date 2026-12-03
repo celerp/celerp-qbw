@@ -46,9 +46,9 @@ def test_rows_accounts_on_synthetic_fixture():
     assert book.tables == [ACCOUNTS, LINES]
     assert book.unresolved_pages == []
     report = book.rows(ACCOUNTS)
+    rows = list(report)
     assert report.rejected == []
     assert report.warnings == []
-    rows = list(report)
     assert rows == ACCOUNT_ROWS
     assert all(type(r["opening_balance_amt"]) is Decimal for r in rows)
     assert all(type(r["db_created_tms"]) is datetime.datetime for r in rows)
@@ -78,14 +78,14 @@ def test_rows_of_an_unknown_table_is_refused():
 
 def test_rows_undecodable_record_raises_unless_lenient():
     with pytest.raises(openqbw.RecordError) as exc:
-        openqbw.open_book(BAD_ROWS).rows(ACCOUNTS)
+        list(openqbw.open_book(BAD_ROWS).rows(ACCOUNTS))
     assert "lenient=True" in str(exc.value)
     assert exc.value.page_number == 5
 
     book = openqbw.open_book(BAD_ROWS, lenient=True)
+    report = book.rows(ACCOUNTS)
     with pytest.warns(openqbw.OpenQBWWarning):
-        report = book.rows(ACCOUNTS)
-    assert list(report) == ACCOUNT_ROWS[:2]
+        assert list(report) == ACCOUNT_ROWS[:2]
     assert len(report.rejected) == 1
 
 
@@ -114,5 +114,20 @@ def test_open_book_of_a_file_that_is_not_a_page_store(tmp_path):
 
 def test_rows_is_in_the_stub():
     stub = (pathlib.Path(openqbw.__file__).parent / "_openqbw.pyi").read_text()
-    assert "def rows(self, table: str)" in stub
+    assert "def rows(self, table: str) -> TableRows" in stub
     assert "def open_book(" in stub
+
+
+def test_rows_decode_one_row_page_at_a_time():
+    """Rows come as the iteration reaches their row page: a page that holds an
+    undecodable row raises when the iteration reaches it, not when the table
+    is asked for."""
+    rows = openqbw.open_book(BAD_ROWS).rows(ACCOUNTS)
+    assert isinstance(rows, openqbw.TableRows)
+    with pytest.raises(openqbw.RecordError):
+        next(rows)
+    rows = _strict(ROWS).rows(LINES)
+    first = next(rows)
+    assert first["target_id"] == 1
+    assert [r["target_id"] for r in rows] == [2, 3, 4]
+    assert list(rows) == []

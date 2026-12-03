@@ -216,22 +216,24 @@ fn report_objects<T>(
     for t in &scan.items {
         items.append(to_py(t)?)?;
     }
-    let rejected: Vec<Rejected> = scan
-        .rejected
+    let warnings = read_warnings(py, &scan.warnings)?;
+    let rejected = rejections(py, &scan.rejected)?;
+    Ok(ScanReport {
+        items: items.unbind(),
+        rejected,
+        warnings,
+    })
+}
+
+/// The records a lenient read skipped, with an `OpenQBWWarning` naming the first few.
+fn rejections(py: Python<'_>, errors: &[openqbw_rs::Error]) -> PyResult<Vec<Rejected>> {
+    let rejected: Vec<Rejected> = errors
         .iter()
         .map(|e| Rejected {
             kind: e.kind().as_str().to_owned(),
             page_number: e.page_number(),
             page_offset: e.page_offset(),
             message: e.to_string(),
-        })
-        .collect();
-    let warnings: Vec<ReadWarning> = scan
-        .warnings
-        .iter()
-        .map(|w| ReadWarning {
-            kind: w.kind.as_str().to_owned(),
-            message: w.to_string(),
         })
         .collect();
     if !rejected.is_empty() {
@@ -249,14 +251,22 @@ fn report_objects<T>(
             ),
         )?;
     }
-    for w in &warnings {
+    Ok(rejected)
+}
+
+/// Run-level warnings, each also issued as an `OpenQBWWarning`.
+fn read_warnings(py: Python<'_>, warnings: &[openqbw_rs::Warning]) -> PyResult<Vec<ReadWarning>> {
+    let out: Vec<ReadWarning> = warnings
+        .iter()
+        .map(|w| ReadWarning {
+            kind: w.kind.as_str().to_owned(),
+            message: w.to_string(),
+        })
+        .collect();
+    for w in &out {
         warn(py, &format!("openqbw: {}", w.message))?;
     }
-    Ok(ScanReport {
-        items: items.unbind(),
-        rejected,
-        warnings,
-    })
+    Ok(out)
 }
 
 fn flag_names(flags: &[openqbw_rs::RecordFlag]) -> Vec<String> {
@@ -684,29 +694,86 @@ impl Book {
         )
     }
 
-    /// Every row of `table`, as a `ScanReport` of dicts from column name to
-    /// value (`None` for a null; binary columns are left out).
+    /// The rows of `table`, in page order, as dicts from column name to value
+    /// (`None` for a null; binary columns are left out). An iterator that
+    /// decodes one row page at a time: the caller holds the rows of one page,
+    /// never the whole table, and can stop part way through it.
     ///
     /// Raises `ContentError` when the catalog does not name the table. A row
-    /// that cannot be decoded raises `RecordError`, and a row page that did
-    /// not decode raises `FormatError`, unless the book was opened with
-    /// `lenient=True`: then the rows are listed in `rejected` and the pages
-    /// in a warning.
-    fn rows(&self, py: Python<'_>, table: &str) -> PyResult<ScanReport> {
-        let scan = self
+    /// that cannot be decoded raises `RecordError` as the iteration reaches
+    /// it, and a row page that did not decode raises `FormatError` here,
+    /// unless the book was opened with `lenient=True`: then the rows are
+    /// listed in `rejected` once the iteration ends and the pages in a
+    /// warning.
+    fn rows(slf: Bound<'_, Self>, table: &str) -> PyResult<TableRows> {
+        let py = slf.py();
+        let book = slf.get();
+        let cursor = book
             .inner
-            .rows(table, &self.options)
+            .rows(table, &book.options)
             .map_err(|e| to_py_err(py, &e, None))?;
-        report_objects(py, &scan, |row| {
-            let d = PyDict::new(py);
-            for (name, v) in row {
-                match v {
-                    Some(v) => d.set_item(&**name, value_to_py(py, v)?)?,
-                    None => d.set_item(&**name, py.None())?,
-                }
-            }
-            Ok(d.into_any().unbind())
+        let warnings = read_warnings(py, cursor.warnings())?;
+        Ok(TableRows {
+            book: slf.unbind(),
+            cursor,
+            page: std::collections::VecDeque::new(),
+            rejected: Vec::new(),
+            warnings,
+            done: false,
         })
+    }
+}
+
+/// The rows of one table, decoded one row page at a time (see `Book.rows`).
+#[pyclass(module = "openqbw", unsendable)]
+struct TableRows {
+    book: Py<Book>,
+    cursor: openqbw_rs::page24::table::TableRows,
+    page: std::collections::VecDeque<openqbw_rs::page24::table::Row>,
+    rejected: Vec<Rejected>,
+    warnings: Vec<ReadWarning>,
+    done: bool,
+}
+
+#[pymethods]
+impl TableRows {
+    /// Rows skipped by a lenient read, once the iteration has ended. Always
+    /// empty in strict mode.
+    #[getter]
+    fn rejected(&self) -> Vec<Rejected> {
+        self.rejected.clone()
+    }
+
+    /// Conditions that apply to the whole read, in both modes.
+    #[getter]
+    fn warnings(&self) -> Vec<ReadWarning> {
+        self.warnings.clone()
+    }
+
+    fn __iter__(slf: PyRef<'_, Self>) -> PyRef<'_, Self> {
+        slf
+    }
+
+    fn __next__(&mut self, py: Python<'_>) -> PyResult<Option<Py<PyAny>>> {
+        if self.page.is_empty() && !self.done {
+            match self.book.get().inner.next_rows(&mut self.cursor) {
+                Ok(Some(rows)) => self.page.extend(rows),
+                Ok(None) => {
+                    self.done = true;
+                    self.rejected = rejections(py, self.cursor.rejected())?;
+                }
+                Err(e) => return Err(to_py_err(py, &e, None)),
+            }
+        }
+        let Some(row) = self.page.pop_front() else { return Ok(None) };
+        let d = PyDict::new(py);
+        for (name, v) in &row {
+            match v {
+                Some(v) => d.set_item(&**name, value_to_py(py, v)?)?,
+                None => d.set_item(&**name, py.None())?,
+            }
+        }
+        Ok(Some(d.into_any().unbind()))
     }
 }
 
@@ -739,6 +806,7 @@ fn _openqbw(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Reader>()?;
     m.add_class::<Book>()?;
     m.add_class::<ScanReport>()?;
+    m.add_class::<TableRows>()?;
     m.add_class::<Rejected>()?;
     m.add_class::<ReadWarning>()?;
     m.add_class::<LineItem>()?;

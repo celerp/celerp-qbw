@@ -4,6 +4,18 @@ All notable changes to this project will be documented here. The
 format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-03
+
+### Changed
+
+- Python `Book.rows(table)` returns a `TableRows` iterator that decodes one
+  row page at a time, so a caller holds the rows of one page and can stop
+  part way through a table instead of receiving the whole table at once.
+  A row that cannot be decoded raises as the iteration reaches its page; a
+  lenient read lists the skipped rows in `TableRows.rejected` once the
+  iteration ends. In Rust, `Book::rows` returns a `TableRows` cursor read by
+  `Book::next_rows`.
+
 ## [0.3.0] - 2026-11-30
 
 First release as celerp-qbw, a modified version of OpenQBW published on

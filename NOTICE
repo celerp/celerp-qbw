@@ -30,7 +30,9 @@ Changed files:
     crates/openqbw-py/python/openqbw/__init__.py
     crates/openqbw-py/python/openqbw/_openqbw.pyi
     crates/openqbw-py/pyproject.toml, crates/openqbw-py/README.md,
-    Cargo.toml, crates/openqbw-py/Cargo.toml (package name and version)
+    Cargo.toml, Cargo.lock, crates/openqbw-py/Cargo.toml (package name and
+    version)
+    CHANGELOG.md (celerp-qbw releases)
     .github/workflows (publishes celerp-qbw to PyPI; the upstream release
     workflow is removed)
 
